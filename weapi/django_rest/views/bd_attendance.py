@@ -26,6 +26,7 @@ from employeeio.services.salary_access import has_company_permission
 from employeeio.services.sites import sites_of
 from timekeepingio.models import Shift
 from timekeepingio.services import ops
+from timekeepingio.services import today as today_service
 from timekeepingio.services.base import (
     AttendanceRefused,
     current_assignment,
@@ -125,6 +126,18 @@ class AttendanceDay(AttendanceView):
         employee = self.employee()
         out = ops.day_detail(self.company(), employee, _date(request.query_params.get("date")),
                              figures=self.salary_figures())
+        out["can"] = self.abilities()
+        return Response(out)
+
+
+class AttendanceToday(AttendanceView):
+    """One day, person by person; today unless `date` is given."""
+
+    def get(self, request):
+        on = request.query_params.get("date")
+        out = today_service.day(self.company(), self.site(), _date(on) if on else clock.today(),
+                                dept=request.query_params.get("dept") or None,
+                                q=(request.query_params.get("q") or "").strip())
         out["can"] = self.abilities()
         return Response(out)
 
