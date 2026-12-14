@@ -24,6 +24,7 @@ from common.models import BaseModelWithUID
 from .choices import (
     BatchStatusChoices,
     DeviceBrandChoices,
+    DeviceRecordsChoices,
     DirectionHandlingChoices,
     EncodingChoices,
     FormatChoices,
@@ -100,13 +101,18 @@ class AttendanceDevice(BaseModelWithUID):
     site = models.ForeignKey("employeeio.Site", on_delete=models.PROTECT, related_name="attendance_devices")
     brand = models.CharField(max_length=20, choices=DeviceBrandChoices.choices)
     device_label = models.CharField(max_length=120)
+    model_name = _text(120)
     serial_number = _text(120)
+    records = models.CharField(max_length=4, choices=DeviceRecordsChoices.choices, default=DeviceRecordsChoices.BOTH)
     employee_matching = models.CharField(max_length=14, choices=MatchingChoices.choices,
                                          default=MatchingChoices.DEVICE_ID_MAP)
     token_hash = models.CharField(max_length=64, unique=True)
     is_active = models.BooleanField(default=True)
     last_seen_at = models.DateTimeField(null=True, blank=True)  # any authentic request, heartbeats included
     last_punch_at = models.DateTimeField(null=True, blank=True)  # when a punch last arrived
+    # The last event's own time less its arrival. Ahead is a fast clock;
+    # behind is a slow one, or an event the device kept while offline.
+    clock_offset_seconds = models.IntegerField(null=True, blank=True)
     created_by = _user()
     created_by_name = _text()
 

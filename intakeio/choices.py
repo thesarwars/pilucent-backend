@@ -39,6 +39,15 @@ class DeviceBrandChoices(models.TextChoices):
     HIKVISION = "HIKVISION", "Hikvision"
 
 
+class DeviceRecordsChoices(models.TextChoices):
+    """What a device stands for: one at a gate people only enter by records
+    nothing but IN, whatever the order of the punches."""
+
+    BOTH = "BOTH", "In and out"
+    IN = "IN", "Only in"
+    OUT = "OUT", "Only out"
+
+
 class BatchStatusChoices(models.TextChoices):
     UPLOADED = "UPLOADED", "Uploaded"
     PARSED = "PARSED", "Parsed"

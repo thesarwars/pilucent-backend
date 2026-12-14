@@ -2,8 +2,8 @@
 `LivePunch`es and knows nothing of companies, employees or the register;
 everything after it is shared (`intakeio.services.devices`).
 
-To add a brand: a module here with `punches(body, content_type)`, an entry in
-ADAPTERS, and a `DeviceBrandChoices` value."""
+To add a brand: a module here with `punches(body, content_type)` and
+`clock(body)`, an entry in ADAPTERS, and a `DeviceBrandChoices` value."""
 
 from . import hikvision
 from .base import LivePunch, Unreadable

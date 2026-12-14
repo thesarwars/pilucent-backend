@@ -308,7 +308,8 @@ class IntakeDeviceMapClose(IntakeView):
 
 class IntakeDevices(IntakeView):
     def get(self, request):
-        return Response({"devices": devices.listing(self.company()), "brands": devices.brands(), "can": self.can()})
+        return Response({"devices": devices.listing(self.company()), "brands": devices.brands(),
+                         "setup": devices.address(), "can": self.can()})
 
     def post(self, request):
         """The address to enter on the device is answered once: only the
@@ -323,7 +324,11 @@ class IntakeDevice(IntakeView):
     def patch(self, request, uid):
         self.refuse_unless(PROFILES)
         d = get_object_or_404(AttendanceDevice, uid=uid, company=self.company())
-        return Response(devices.device_out(devices.set_active(d, request.data.get("isActive"), user=request.user)))
+        if "isActive" in request.data:
+            devices.set_active(d, request.data["isActive"], user=request.user)
+        else:
+            devices.edit(d, self.site() if request.data.get("siteUid") else d.site, request.data, user=request.user)
+        return Response(devices.device_out(d))
 
 
 class IntakeDeviceToken(IntakeView):

@@ -64,6 +64,19 @@ def _int(value):
         return 0
 
 
+def _time(e):
+    try:
+        at = datetime.fromisoformat(str(e.get("dateTime") or ""))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=DHAKA)
+
+
+def clock(body):
+    """The device's time at its latest event of any kind, or None."""
+    return max(filter(None, map(_time, _objects(body))), default=None)
+
+
 def punches(body, content_type=""):
     events = _objects(body)
     if not events:
@@ -79,12 +92,9 @@ def punches(body, content_type=""):
         who = str(acs.get("employeeNoString") or acs.get("employeeNo") or "").strip()
         if _int(acs.get("majorEventType")) != ACCESS_EVENT or _int(acs.get("subEventType")) not in VERIFIED or not who:
             continue
-        try:
-            at = datetime.fromisoformat(str(e.get("dateTime") or ""))
-        except ValueError:
-            raise Unreadable("The event has no readable dateTime.") from None
-        if at.tzinfo is None:
-            at = at.replace(tzinfo=DHAKA)
+        at = _time(e)
+        if at is None:
+            raise Unreadable("The event has no readable dateTime.")
         out.append(LivePunch(device_user_id=who[:60], punched_at=at.replace(microsecond=0),
                              direction=DIRECTIONS.get(acs.get("attendanceStatus")),
                              event_no=max(_int(acs.get("serialNo")), 0),

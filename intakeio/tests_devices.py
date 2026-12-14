@@ -15,11 +15,12 @@ from timekeepingio.models import AttendancePeriod, Punch, PunchQuarantine
 from timekeepingio.services.base import ensure_period
 from timekeepingio.test_support import assign, at, day_shift, night_shift
 
-from .models import AttendanceDevice, IntakePunch
+from .models import AttendanceDevice, IntakeAudit, IntakePunch
 from .services import devices, ops
 from .services.adapters import Unreadable, hikvision
 
 API = "/api/v1/we/attendance-intake/devices"
+GATE = {"name": "Main gate", "brand": "HIKVISION", "model": "DS-K1T8005EFWX-B", "serialNumber": "fx0193-kq802"}
 
 
 def event(when="2027-03-08T08:00:00+06:00", who="1", sub=0x26, serial=10, **acs):
@@ -78,7 +79,7 @@ class LiveDeviceTests(ApiMixin, TestCase):
         patcher = mock.patch.object(timezone, "now", return_value=at("2027-03-09 12:00"))
         patcher.start()
         self.addCleanup(patcher.stop)
-        r = self.api.post(API, {"name": "Main gate", "brand": "HIKVISION"}, format="json")
+        r = self.api.post(API, GATE, format="json")
         self.assertEqual(r.status_code, 201, r.content)
         self.url = r.json()["address"]["path"]
         self.address = r.json()["address"]
@@ -191,5 +192,40 @@ class LiveDeviceTests(ApiMixin, TestCase):
         self.assertEqual(plain.post(API, {"name": "X", "brand": "HIKVISION"}, format="json").status_code, 403)
 
     def test_bad_devices_are_refused(self):
-        self.assertEqual(self.api.post(API, {"name": "Main gate", "brand": "HIKVISION"}, format="json").status_code, 409)
+        self.assertEqual(self.api.post(API, {**GATE, "serialNumber": "OTHER-1"}, format="json").status_code, 409)
+        self.assertEqual(self.api.post(API, {**GATE, "name": "Gate 2"}, format="json").status_code, 400)  # same serial
         self.assertEqual(self.api.post(API, {"name": "", "brand": "ACME"}, format="json").status_code, 400)
+
+    def test_editing_changes_the_details_and_not_the_name(self):
+        one = f"{API}/{self.device.uid}"
+        r = self.api.patch(one, {**GATE, "name": "Renamed", "model": "DS-K1T341", "records": "IN"}, format="json")
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual((r.json()["name"], r.json()["model"], r.json()["records"], r.json()["serialNumber"]),
+                         ("Main gate", "DS-K1T341", "IN", "FX0193-KQ802"))
+        audit = IntakeAudit.objects.filter(action="DEVICE_CHANGED").get()
+        self.assertEqual(audit.before_json["model_name"], "DS-K1T8005EFWX-B")
+        self.assertEqual(self.send().status_code, 200)  # the address still works
+        self.assertEqual(self.api.patch(one, {**GATE, "records": "MAYBE"}, format="json").status_code, 400)
+        self.assertEqual(self.api.patch(one, {**GATE, "serialNumber": "x"}, format="json").status_code, 400)
+
+    def test_a_device_at_an_exit_records_only_out(self):
+        self.map()
+        AttendanceDevice.objects.update(records="OUT")
+        self.assertEqual(self.results("2027-03-08T17:00:00+06:00"), ["IMPORTED"])
+        self.assertEqual(Punch.objects.get().direction, "OUT")
+
+    def test_the_clock_is_read_from_any_event(self):
+        for when, want in (("2027-03-09T12:07:00+06:00", 420), ("2027-03-09T11:00:00+06:00", -3600),
+                           ("1970-01-01T00:00:00+06:00", -devices.YEAR)):
+            self.send(when, who=None, sub=21)
+            self.device.refresh_from_db()
+            self.assertEqual(self.device.clock_offset_seconds, want)
+
+    def test_the_list_counts_today_and_held(self):
+        self.results("2027-03-09T08:00:00+06:00")
+        self.results("2027-03-09T08:00:20+06:00")  # a repeat counts nowhere
+        self.results("2027-03-08T08:00:00+06:00")
+        body = self.api.get(API).json()
+        (d,) = body["devices"]
+        self.assertEqual((d["punchesToday"], d["punchesHeld"], d["idsHeld"]), (1, 2, 1))
+        self.assertEqual((body["setup"]["host"], body["setup"]["path"]), ("192.168.0.104", None))
