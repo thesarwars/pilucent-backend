@@ -17,6 +17,9 @@ urlpatterns = [
     path(r"/device-ids", v.IntakeDeviceIds.as_view(), name="weapi.bd-intake-device-ids"),
     path(r"/device-maps", v.IntakeDeviceMaps.as_view(), name="weapi.bd-intake-device-maps"),
     path(r"/device-maps/<uuid:uid>/close", v.IntakeDeviceMapClose.as_view(), name="weapi.bd-intake-device-map-close"),
+    path(r"/devices", v.IntakeDevices.as_view(), name="weapi.bd-intake-devices"),
+    path(r"/devices/<uuid:uid>", v.IntakeDevice.as_view(), name="weapi.bd-intake-device"),
+    path(r"/devices/<uuid:uid>/token", v.IntakeDeviceToken.as_view(), name="weapi.bd-intake-device-token"),
     path(r"/periods", v.IntakePeriods.as_view(), name="weapi.bd-intake-periods"),
     path(r"/periods/<str:month>/<str:action>", v.IntakePeriodAction.as_view(), name="weapi.bd-intake-period-action"),
 ]

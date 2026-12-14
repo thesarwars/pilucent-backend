@@ -23,6 +23,7 @@ from common.models import BaseModelWithUID
 
 from .choices import (
     BatchStatusChoices,
+    DeviceBrandChoices,
     DirectionHandlingChoices,
     EncodingChoices,
     FormatChoices,
@@ -89,6 +90,36 @@ class DeviceProfile(BaseModelWithUID):
         return f"{self.code} v{self.version}"
 
 
+class AttendanceDevice(BaseModelWithUID):
+    """A device that sends its punches live. Its address carries a secret
+    token, of which only the hash is kept. `device_label` is the mapping key,
+    shared with file imports: an export of the same device uploaded under the
+    same label fills a gap without doubling a punch."""
+
+    company = models.ForeignKey("companyio.Company", on_delete=models.CASCADE, related_name="+")
+    site = models.ForeignKey("employeeio.Site", on_delete=models.PROTECT, related_name="attendance_devices")
+    brand = models.CharField(max_length=20, choices=DeviceBrandChoices.choices)
+    device_label = models.CharField(max_length=120)
+    serial_number = _text(120)
+    employee_matching = models.CharField(max_length=14, choices=MatchingChoices.choices,
+                                         default=MatchingChoices.DEVICE_ID_MAP)
+    token_hash = models.CharField(max_length=64, unique=True)
+    is_active = models.BooleanField(default=True)
+    last_seen_at = models.DateTimeField(null=True, blank=True)  # any authentic request, heartbeats included
+    last_punch_at = models.DateTimeField(null=True, blank=True)  # when a punch last arrived
+    created_by = _user()
+    created_by_name = _text()
+
+    class Meta:
+        ordering = ("device_label",)
+        constraints = [
+            models.UniqueConstraint(fields=["company", "device_label"], name="intakeio_device_label_once"),
+        ]
+
+    def __str__(self):
+        return f"{self.device_label} ({self.brand})"
+
+
 class ImportBatch(BaseModelWithUID):
     """§3.2. One uploaded file. The raw bytes are kept: a wrong parse can
     only be redone against the original. Reversal is a state, never a delete."""
@@ -148,7 +179,7 @@ class ImportBatch(BaseModelWithUID):
         raise ValidationError("An import batch is never deleted: reverse it.")
 
 
-IMMUTABLE = ("batch_id", "profile_id", "device_label", "device_user_id", "punched_at", "punch_date", "punch_time",
+IMMUTABLE = ("batch_id", "device_id", "profile_id", "device_label", "device_user_id", "punched_at", "punch_date", "punch_time",
              "source_timezone", "source_row", "raw_row", "direction", "direction_source", "terminal")
 
 
@@ -169,10 +200,13 @@ class IntakePunch(BaseModelWithUID):
     the employee, once, from none (the re-link)."""
 
     company = models.ForeignKey("companyio.Company", on_delete=models.CASCADE, related_name="+")
-    batch = models.ForeignKey(ImportBatch, on_delete=models.PROTECT, related_name="punches")
+    # A punch came from an uploaded file (batch, profile) or live from a device.
+    batch = models.ForeignKey(ImportBatch, on_delete=models.PROTECT, null=True, blank=True, related_name="punches")
+    device = models.ForeignKey(AttendanceDevice, on_delete=models.PROTECT, null=True, blank=True,
+                               related_name="punches")
     employee = models.ForeignKey("employeeio.Employee", on_delete=models.PROTECT, null=True, blank=True,
                                  related_name="intake_punches")
-    profile = models.ForeignKey(DeviceProfile, on_delete=models.PROTECT, related_name="+")
+    profile = models.ForeignKey(DeviceProfile, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     device_label = models.CharField(max_length=120)
     device_user_id = models.CharField(max_length=60)
     terminal = _text(120)
@@ -182,7 +216,7 @@ class IntakePunch(BaseModelWithUID):
     punch_time = models.TimeField()  # the Dhaka wall time
     source_timezone = models.CharField(max_length=40, default="Asia/Dhaka")
     direction = models.CharField(max_length=3, null=True, blank=True)
-    direction_source = models.CharField(max_length=10)  # EXPLICIT | ALTERNATE | FIRST_LAST | PAIRED
+    direction_source = models.CharField(max_length=10)  # EXPLICIT | ALTERNATE | FIRST_LAST | PAIRED | FIRST_IN
 
     source_row = models.PositiveIntegerField()
     raw_row = models.TextField()
@@ -208,6 +242,9 @@ class IntakePunch(BaseModelWithUID):
                                    name="intakeio_punch_direction_known"),
             models.CheckConstraint(condition=~Q(state="ORPHAN") | Q(employee__isnull=True),
                                    name="intakeio_punch_orphan_has_no_employee"),
+            models.CheckConstraint(condition=(Q(batch__isnull=False, profile__isnull=False, device__isnull=True)
+                                              | Q(batch__isnull=True, profile__isnull=True, device__isnull=False)),
+                                   name="intakeio_punch_one_source"),
             models.CheckConstraint(condition=~Q(state="SKIPPED") | ~Q(skip_reason=""),
                                    name="intakeio_punch_skip_has_reason"),
             models.UniqueConstraint(fields=["company", "device_label", "device_user_id", "punched_at"],

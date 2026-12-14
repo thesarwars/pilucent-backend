@@ -33,6 +33,12 @@ class MatchingChoices(models.TextChoices):
     NID = "NID", "NID"
 
 
+class DeviceBrandChoices(models.TextChoices):
+    """Each brand has an adapter in `intakeio/services/adapters`."""
+
+    HIKVISION = "HIKVISION", "Hikvision"
+
+
 class BatchStatusChoices(models.TextChoices):
     UPLOADED = "UPLOADED", "Uploaded"
     PARSED = "PARSED", "Parsed"
@@ -62,3 +68,5 @@ class IntakeAuditActionChoices(models.TextChoices):
     PERIOD_LOCKED = "PERIOD_LOCKED", "Period locked"
     PERIOD_UNLOCKED = "PERIOD_UNLOCKED", "Period unlocked"
     PROFILE_PUBLISHED = "PROFILE_PUBLISHED", "Device profile saved"
+    DEVICE_ADDED = "DEVICE_ADDED", "Live device added"
+    DEVICE_CHANGED = "DEVICE_CHANGED", "Live device changed"

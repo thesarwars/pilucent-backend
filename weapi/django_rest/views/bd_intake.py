@@ -23,8 +23,8 @@ from rest_framework.response import Response
 from employeeio.models import Employee, Site
 from employeeio.services.salary_access import has_company_permission
 from employeeio.services.sites import default_site
-from intakeio.models import DeviceProfile, DeviceUserMap, ImportBatch, IntakeAudit
-from intakeio.services import ops
+from intakeio.models import AttendanceDevice, DeviceProfile, DeviceUserMap, ImportBatch, IntakeAudit
+from intakeio.services import devices, ops
 from intakeio.services import parse as P
 from intakeio.services.ops import IntakeRefused
 from timekeepingio.services.base import AttendanceRefused, month_start
@@ -301,6 +301,39 @@ class IntakeDeviceMapClose(IntakeView):
         if to is None:
             raise IntakeRefused({"effectiveTo": ["Give the last day the mapping holds."]}, status=400)
         return Response(ops.map_out(ops.close_mapping(company, m, effective_to=to, user=request.user)))
+
+
+# ------------------------------------------------------------ live devices
+
+
+class IntakeDevices(IntakeView):
+    def get(self, request):
+        return Response({"devices": devices.listing(self.company()), "brands": devices.brands(), "can": self.can()})
+
+    def post(self, request):
+        """The address to enter on the device is answered once: only the
+        token's hash is kept."""
+        self.refuse_unless(PROFILES)
+        d, token = devices.add(self.company(), self.site(), request.data, user=request.user)
+        return Response({"device": devices.device_out(d), "address": devices.address(token)},
+                        status=status.HTTP_201_CREATED)
+
+
+class IntakeDevice(IntakeView):
+    def patch(self, request, uid):
+        self.refuse_unless(PROFILES)
+        d = get_object_or_404(AttendanceDevice, uid=uid, company=self.company())
+        return Response(devices.device_out(devices.set_active(d, request.data.get("isActive"), user=request.user)))
+
+
+class IntakeDeviceToken(IntakeView):
+    """A new address; the old one stops working at once."""
+
+    def post(self, request, uid):
+        self.refuse_unless(PROFILES)
+        d = get_object_or_404(AttendanceDevice, uid=uid, company=self.company())
+        token = devices.new_token(d, user=request.user)
+        return Response({"device": devices.device_out(d), "address": devices.address(token)})
 
 
 # ----------------------------------------------------------------- periods

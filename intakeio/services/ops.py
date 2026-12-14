@@ -565,6 +565,14 @@ def validate(company, b, *, user=None):
 # ---------------------------------------------------------------- process
 
 
+def _first_in(employee, business_date, punched_at):
+    """A live punch with no direction of its own: the first of the business
+    date is IN, every later one OUT. The register reads first IN, last OUT."""
+    earlier = Punch.objects.filter(employee=employee, business_date=business_date, punched_at__lt=punched_at,
+                                   void__isnull=True).exists()
+    return "OUT" if earlier else "IN"
+
+
 def _register_write(company, punch, employee, user, periods=None):
     """Write the register's punch for an attributed intake punch. The lock is
     checked here too: validation is the user's path, this is the floor."""
@@ -574,10 +582,15 @@ def _register_write(company, punch, employee, user, periods=None):
     if period.status == PeriodStatusChoices.LOCKED:
         raise IntakeRefused({"period": [f"{bd:%B %Y} is locked at {site.name}: punch dated {bd:%d %b %Y}."]},
                             status=422)
+    live = punch.batch_id is None
+    direction = punch.direction
+    if direction is None and punch.direction_source == "FIRST_IN":
+        direction = _first_in(employee, bd, punch.punched_at)
     return Punch.objects.create(company=company, employee=employee, site=site, punched_at=punch.punched_at,
-                                business_date=bd, direction=punch.direction, source=PunchSourceChoices.IMPORT,
+                                business_date=bd, direction=direction,
+                                source=PunchSourceChoices.DEVICE if live else PunchSourceChoices.IMPORT,
                                 device_id="INTAKE", device_punch_id=str(punch.uid),
-                                raw_payload={"batch": punch.batch.reference, "row": punch.source_row,
+                                raw_payload={"batch": None if live else punch.batch.reference, "row": punch.source_row,
                                              "device": punch.device_label, "deviceUserId": punch.device_user_id,
                                              "raw": punch.raw_row},
                                 ingested_by=_who(user))
@@ -759,8 +772,9 @@ def unmapped(company):
             "firstSeen": p.punch_date.isoformat(), "lastSeen": p.punch_date.isoformat(), "batches": []})
         g["punches"] += 1
         g["lastSeen"] = p.punch_date.isoformat()
-        if p.batch.reference not in g["batches"]:
-            g["batches"].append(p.batch.reference)
+        ref = p.batch.reference if p.batch_id else "Live"
+        if ref not in g["batches"]:
+            g["batches"].append(ref)
     employees = list(Employee.objects.filter(company=company).exclude(status__in=("REMOVED", "DRAFT")))
     out = []
     for g in groups.values():
