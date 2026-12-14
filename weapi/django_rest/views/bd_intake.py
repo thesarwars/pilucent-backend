@@ -20,11 +20,12 @@ from rest_framework.generics import get_object_or_404
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 
+from common import clock
 from employeeio.models import Employee, Site
 from employeeio.services.salary_access import has_company_permission
 from employeeio.services.sites import default_site
 from intakeio.models import AttendanceDevice, DeviceProfile, DeviceUserMap, ImportBatch, IntakeAudit
-from intakeio.services import devices, ops
+from intakeio.services import devices, log, ops
 from intakeio.services import parse as P
 from intakeio.services.ops import IntakeRefused
 from timekeepingio.services.base import AttendanceRefused, month_start
@@ -339,6 +340,18 @@ class IntakeDeviceToken(IntakeView):
         d = get_object_or_404(AttendanceDevice, uid=uid, company=self.company())
         token = devices.new_token(d, user=request.user)
         return Response({"device": devices.device_out(d), "address": devices.address(token)})
+
+
+# --------------------------------------------------------------- punch log
+
+
+class IntakePunchLog(IntakeView):
+    def get(self, request):
+        p = request.query_params
+        page = p.get("page") or "1"
+        return Response(log.day(self.company(), self.site(), _date(p.get("date"), "date") or clock.today(),
+                                q=(p.get("q") or "").strip(), source=p.get("source"), state=p.get("state"),
+                                page=int(page) if page.isdigit() else 1))
 
 
 # ----------------------------------------------------------------- periods

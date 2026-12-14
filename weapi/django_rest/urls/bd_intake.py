@@ -20,6 +20,7 @@ urlpatterns = [
     path(r"/devices", v.IntakeDevices.as_view(), name="weapi.bd-intake-devices"),
     path(r"/devices/<uuid:uid>", v.IntakeDevice.as_view(), name="weapi.bd-intake-device"),
     path(r"/devices/<uuid:uid>/token", v.IntakeDeviceToken.as_view(), name="weapi.bd-intake-device-token"),
+    path(r"/punches", v.IntakePunchLog.as_view(), name="weapi.bd-intake-punches"),
     path(r"/periods", v.IntakePeriods.as_view(), name="weapi.bd-intake-periods"),
     path(r"/periods/<str:month>/<str:action>", v.IntakePeriodAction.as_view(), name="weapi.bd-intake-period-action"),
 ]

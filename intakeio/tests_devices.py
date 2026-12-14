@@ -11,9 +11,9 @@ from django.utils import timezone
 
 from employeeio.services.sites import default_site
 from employeeio.test_support import ApiMixin, make_company, make_company_admin, make_employee, make_user, seed_rules
-from timekeepingio.models import AttendancePeriod, Punch, PunchQuarantine
+from timekeepingio.models import AttendancePeriod, Punch, PunchQuarantine, PunchVoid
 from timekeepingio.services.base import ensure_period
-from timekeepingio.test_support import assign, at, day_shift, night_shift
+from timekeepingio.test_support import assign, at, day_shift, night_shift, punch
 
 from .models import AttendanceDevice, IntakeAudit, IntakePunch
 from .services import devices, ops
@@ -229,3 +229,34 @@ class LiveDeviceTests(ApiMixin, TestCase):
         (d,) = body["devices"]
         self.assertEqual((d["punchesToday"], d["punchesHeld"], d["idsHeld"]), (1, 2, 1))
         self.assertEqual((body["setup"]["host"], body["setup"]["path"]), ("192.168.0.104", None))
+
+    def log(self, day="2027-03-08", **params):
+        r = self.api.get("/api/v1/we/attendance-intake/punches", {"date": day, **params})
+        self.assertEqual(r.status_code, 200, r.content)
+        return r.json()
+
+    def test_the_log_says_how_each_punch_counted(self):
+        self.map()
+        for t in ("08:00:00", "08:00:30", "13:00:00", "17:00:00"):
+            self.results(f"2027-03-08T{t}+06:00")
+        self.results("2027-03-08T09:00:00+06:00", who="77")
+        out = self.log()
+        self.assertEqual([(r["at"][11:19], r["state"]) for r in out["rows"]],
+                         [("17:00:00", "LAST_OUT"), ("13:00:00", "BETWEEN"), ("09:00:00", "HELD"),
+                          ("08:00:30", "SKIPPED"), ("08:00:00", "FIRST_IN")])
+        self.assertEqual((out["counts"]["all"], out["counts"]["counted"], out["counts"]["HELD"]), (5, 3, 1))
+        self.assertEqual([r["deviceUserId"] for r in self.log(state="HELD")["rows"]], ["77"])
+        self.assertEqual(self.log(q="rahima")["count"], 4)
+        self.assertEqual(self.log("2027-03-07")["count"], 0)
+        self.assertEqual(self.log("")["count"], 5)  # the frozen today
+
+    def test_the_log_has_hand_and_voided_punches_and_keeps_to_its_company(self):
+        by_hand = punch(self.emp, "2027-03-08 08:00", "IN")
+        gone = punch(self.emp, "2027-03-08 07:00", "IN")
+        PunchVoid.objects.create(company=self.company, punch=gone, reason="Entered twice", source_ref="TEST")
+        other = make_company("Elsewhere")
+        punch(make_employee(other, "EMP-0009", "Stranger"), "2027-03-08 08:00", "IN")
+        rows = self.log()["rows"]
+        self.assertEqual([(r["uid"], r["state"], r["source"], r["note"]) for r in rows],
+                         [(str(by_hand.uid), "FIRST_IN", "MANUAL", None), (str(gone.uid), "VOID", "MANUAL", "Entered twice")])
+        self.assertEqual(self.log(source="DEVICE")["count"], 0)
