@@ -2,6 +2,7 @@
 writes balances -- summed off the connectors, since the poster only logs an
 imbalance."""
 
+from datetime import date
 from decimal import Decimal
 
 from django.core.management import call_command
@@ -267,3 +268,51 @@ class SerialScannerTests(ScannerTests):
         s.plugged_at = timezone.now() - timedelta(minutes=2)
         self.assertEqual(scanners.status(s), "UNKNOWN")
         self.assertEqual(self.api.post(url, {"pluggedIn": True, "usbVendorId": "x"}, format="json").status_code, 400)
+
+
+class ProductSyncTests(CounterTests):
+    """A product made in Products & services sells at the counter."""
+
+    def product(self, **kw):
+        from productio.models import Product
+        from common.django_rest.helpers.chart_of_account_helpers import get_chart_of_account
+
+        acc = get_chart_of_account(["Inventory Asset", "Sales of Product Income", "Cost of Goods Sold (COGS)"],
+                                   self.company)
+        values = dict(company=self.company, title="Jergens Lotion", sku="1910021938", quantity=20, date=date.today(),
+                      sale_price=Decimal("650"), kind="PRODUCT", status="ACTIVE", is_inventory=True,
+                      asset_account=acc["Inventory Asset"], income_account=acc["Sales of Product Income"],
+                      cogs_account=acc["Cost of Goods Sold (COGS)"])
+        values.update(kw)
+        return Product.objects.create(**values)
+
+    def test_a_new_product_shows_scans_and_sells(self):
+        p = self.product()
+        styles = {s["code"]: s for s in pos.catalog(self.company)}
+        self.assertIn("1910021938", styles)
+        s = styles["1910021938"]
+        self.assertEqual((s["dept"], s["price"], s["stock"], s["sizes"][0]["size"]), ("O", "650", 20, "Each"))
+        hit = pos.find_code(self.company, "1910021938")
+        self.assertEqual(hit["kind"], "size")
+        r = pos.checkout(self.counter, lines=[{"size": hit["size"]["uid"], "qty": 2}],
+                         discount={"kind": "p", "value": 0}, tenders={"cash": 1300})
+        self.assertEqual(r["total"], "1300")
+        p.refresh_from_db()
+        self.assertEqual(p.quantity, 18)
+
+    def test_the_counter_follows_the_product(self):
+        p = self.product()
+        pos.catalog(self.company)
+        p.title, p.sale_price = "Jergens Shea Butter", Decimal("700")
+        p.save()
+        s = next(x for x in pos.catalog(self.company) if x["code"] == "1910021938")
+        self.assertEqual((s["name"], s["price"]), ("Jergens Shea Butter", "700"))
+        p.status = "REMOVED"
+        p.save()
+        self.assertFalse(any(x["code"] == "1910021938" for x in pos.catalog(self.company)))
+
+    def test_services_and_counter_goods_are_left_alone(self):
+        self.product(sku="SRV-1", kind="SERVICE", is_inventory=False)
+        before = len(pos.catalog(self.company))
+        self.assertEqual(len(pos.catalog(self.company)), before)
+        self.assertFalse(any(x["code"] == "SRV-1" for x in pos.catalog(self.company)))

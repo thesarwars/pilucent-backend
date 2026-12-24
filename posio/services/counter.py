@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Max
 
@@ -41,7 +42,8 @@ from salesio.models import Sale, SaleItem, SalePaymentReceive, SalePaymentReceiv
 from weapi.django_rest.helpers.payment_posting import post_payment_receive
 from weapi.django_rest.helpers.sale_posting import post_sale_document
 
-from ..models import PosCounter, PosParkedBill, PosSale, PosStyle, PosStyleKindChoices, PosStyleSize, PosTenderChoices
+from ..models import (PosCategoryChoices, PosCounter, PosDeptChoices, PosParkedBill, PosSale, PosStyle,
+                      PosStyleKindChoices, PosStyleSize, PosTenderChoices)
 
 TENDERS = [t.value for t in PosTenderChoices]
 METHOD_TITLE = {"cash": "Cash", "bkash": "bKash", "nagad": "Nagad", "card": "Card"}
@@ -157,7 +159,44 @@ def style_out(s, sizes):
             "image": s.image_url or None, "stock": stock, "sizes": sizes}
 
 
+def _picture(product):
+    c = product.fileitemconnector_set.select_related("file_item").order_by("id").first()
+    f = c and c.file_item.file
+    if not f:
+        return ""
+    url = f.url
+    return url if url.startswith("http") else settings.PUBLIC_API_URL.rstrip("/") + url
+
+
+def sync_products(company):
+    """Every active stocked product from Products & services sells at the
+    counter: one that has no counter item gets one ("Other", a single size,
+    its SKU as the barcode), and those already made follow their product."""
+    from productio.choices import ProductKindChoices, ProductStatusChoices
+
+    live = Product.objects.filter(company=company, kind=ProductKindChoices.PRODUCT, status=ProductStatusChoices.ACTIVE,
+                                  is_inventory=True)
+    for p in live.filter(pos_size__isnull=True):
+        code = (p.sku or "").strip() or f"P-{p.pk}"
+        if PosStyle.objects.filter(company=company, code=code).exists():
+            code = f"{code}-{p.pk}"
+        style = PosStyle.objects.create(company=company, code=code, name=p.title[:160], dept=PosDeptChoices.OTHER,
+                                        category=PosCategoryChoices.OTHER, price=p.sale_price or 0,
+                                        image_url=_picture(p), from_product=True)
+        PosStyleSize.objects.create(company=company, style=style, size="Each", product=p, barcode=code)
+    for z in (PosStyleSize.objects.filter(company=company, style__from_product=True)
+              .select_related("style", "product")):
+        s, p = z.style, z.product
+        want = {"name": p.title[:160], "price": p.sale_price or 0, "image_url": _picture(p),
+                "is_active": p.status == "ACTIVE" and p.is_inventory}
+        if any(getattr(s, k) != v for k, v in want.items()):
+            for k, v in want.items():
+                setattr(s, k, v)
+            s.save(update_fields=[*want, "updated_at"])
+
+
 def catalog(company):
+    sync_products(company)
     sizes = {}
     for z in (PosStyleSize.objects.filter(company=company, style__is_active=True)
               .select_related("product").order_by("position")):
@@ -172,6 +211,7 @@ def find_code(company, code):
     tray. Matching ignores case and stray spaces, which a keyboard wedge on
     the wrong layout or a shop's hand-typed label both produce."""
     code = (code or "").strip().upper()
+    sync_products(company)  # a product added a moment ago scans too
     if not code:
         return None
     weighed = read_weight_code(code)
