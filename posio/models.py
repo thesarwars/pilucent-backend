@@ -32,6 +32,7 @@ class PosDeptChoices(models.TextChoices):
     COSMETICS = "B", "Cosmetics"
     GROCERY = "G", "Grocery"
     DRINKS = "D", "Drinks & cans"
+    OTHER = "O", "Other"
 
 
 class PosStyleKindChoices(models.TextChoices):
@@ -93,6 +94,9 @@ class PosStyle(BaseModelWithUID):
     weights = models.JSONField(default=list, blank=True)  # loose goods: [{"g": 1000, "ready": 14}]
     image_url = models.CharField(max_length=500, blank=True, default="")
     is_active = models.BooleanField(default=True)
+    # Made by the counter from a plain product (Products & services): its name,
+    # price and picture follow the product.
+    from_product = models.BooleanField(default=False)
 
     class Meta:
         ordering = ("name",)
