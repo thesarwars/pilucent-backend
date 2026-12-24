@@ -165,3 +165,13 @@ class PosScannerSeen(PosView):
         if not s.is_active:
             raise PosRefused({"scanner": ["This scanner is switched off in setup."]}, status=409)
         return Response(scanners.scanner_out(scanners.seen(s, request.data.get("code"))))
+
+
+class PosScannerPresence(PosView):
+    """A till holding a serial scanner: plugged in or out, every minute and on change."""
+
+    def post(self, request, uid):
+        s = get_object_or_404(PosScanner.objects.select_related("counter"), uid=uid, company=self.company())
+        d = request.data
+        return Response(scanners.scanner_out(scanners.presence(s, d.get("pluggedIn"), d.get("usbVendorId"),
+                                                               d.get("usbProductId"))))

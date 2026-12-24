@@ -202,3 +202,22 @@ class ScannerTests(ApiMixin, TestCase):
         self.assertEqual(scanners.status(s), "IDLE")
         s.last_seen_at = timezone.now() - timedelta(days=2)
         self.assertEqual(scanners.status(s), "STALE")
+
+
+class SerialScannerTests(ScannerTests):
+    def test_a_serial_scanner_reports_plugged_and_unplugged(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from .services import scanners
+        uid = self.api.post("/api/v1/we/pos/scanners", {"name": "Sunlux", "model": "RH10S"}, format="json").json()["uid"]
+        url = f"/api/v1/we/pos/scanners/{uid}/presence"
+        r = self.api.post(url, {"pluggedIn": True, "usbVendorId": 0xE851, "usbProductId": 0x1002}, format="json").json()
+        self.assertEqual((r["status"], r["mode"], r["usbVendorId"], r["usbProductId"]),
+                         ("CONNECTED", "SERIAL", 59473, 4098))
+        self.assertEqual(self.api.post(url, {"pluggedIn": False}, format="json").json()["status"], "UNPLUGGED")
+        s = PosScanner.objects.get(uid=uid)
+        s.plugged_at = timezone.now() - timedelta(minutes=5)
+        self.assertEqual(scanners.status(s), "UNKNOWN")
+        self.assertEqual(self.api.post(url, {"pluggedIn": True, "usbVendorId": "x"}, format="json").status_code, 400)

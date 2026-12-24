@@ -132,6 +132,11 @@ class PosScannerConnectionChoices(models.TextChoices):
     BLUETOOTH = "BLUETOOTH", "Bluetooth"
 
 
+class PosScannerModeChoices(models.TextChoices):
+    KEYBOARD = "KEYBOARD", "Keyboard (types the code)"
+    SERIAL = "SERIAL", "USB serial (Virtual COM)"
+
+
 class PosScanner(BaseModelWithUID):
     """A barcode scanner at a counter.
 
@@ -157,6 +162,13 @@ class PosScanner(BaseModelWithUID):
     min_length = models.PositiveSmallIntegerField(default=4)
     prefix = models.CharField(max_length=10, blank=True, default="")
     suffix = models.CharField(max_length=10, blank=True, default="")
+    # In serial mode the till's browser holds the port, so it can say when the
+    # scanner is plugged in or pulled out; keyboard mode cannot know.
+    mode = models.CharField(max_length=10, choices=PosScannerModeChoices.choices, default=PosScannerModeChoices.KEYBOARD)
+    usb_vendor_id = models.PositiveIntegerField(null=True, blank=True)
+    usb_product_id = models.PositiveIntegerField(null=True, blank=True)
+    plugged_in = models.BooleanField(default=False)
+    plugged_at = models.DateTimeField(null=True, blank=True)  # the till's last word on it
     is_active = models.BooleanField(default=True)
     last_seen_at = models.DateTimeField(null=True, blank=True)
     last_code = models.CharField(max_length=64, blank=True, default="")

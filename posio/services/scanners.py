@@ -6,22 +6,32 @@ from datetime import timedelta
 from django.db.models import F
 from django.utils import timezone
 
-from ..models import PosCounter, PosScanner, PosScannerConnectionChoices
+from ..models import PosCounter, PosScanner, PosScannerConnectionChoices, PosScannerModeChoices
 from .counter import PosRefused, find_code
 
 LIVE = timedelta(minutes=10)  # a scan within this is "Connected"
-IDLE = timedelta(hours=12)  # within this is "Idle"; older is "Not seen"
+IDLE = timedelta(hours=12)
+# A till holding a serial scanner says so every minute; silence past this means
+# the till closed the page or lost its connection, so the state is unknown.
+PRESENCE = timedelta(minutes=3)  # within this is "Idle"; older is "Not seen"
 FIELDS = {"name": "name", "brand": "brand", "model": "model", "serialNumber": "serial_number",
           "connection": "connection", "readsQr": "reads_qr", "keyGapMs": "key_gap_ms", "minLength": "min_length",
-          "prefix": "prefix", "suffix": "suffix"}
+          "prefix": "prefix", "suffix": "suffix", "mode": "mode"}
 
 
 def status(s, now=None):
+    now = now or timezone.now()
     if not s.is_active:
         return "OFF"
+    if s.mode == PosScannerModeChoices.SERIAL:
+        if s.plugged_at is None:
+            return "NEVER"
+        if now - s.plugged_at > PRESENCE:
+            return "UNKNOWN"
+        return "CONNECTED" if s.plugged_in else "UNPLUGGED"
     if s.last_seen_at is None:
         return "NEVER"
-    age = (now or timezone.now()) - s.last_seen_at
+    age = now - s.last_seen_at
     return "LIVE" if age <= LIVE else "IDLE" if age <= IDLE else "STALE"
 
 
@@ -36,6 +46,8 @@ def scanner_out(s, now=None):
         "status": status(s, now), "lastSeenAt": s.last_seen_at.isoformat() if s.last_seen_at else None,
         "lastCode": s.last_code or None, "lastMatched": s.last_matched,
         "scansToday": s.scans_that_day if s.scans_on == today else 0, "totalScans": s.total_scans,
+        "mode": s.mode, "usbVendorId": s.usb_vendor_id, "usbProductId": s.usb_product_id,
+        "pluggedAt": s.plugged_at.isoformat() if s.plugged_at else None,
     }
 
 
@@ -58,6 +70,9 @@ def _clean(data, partial):
         elif field == "connection":
             if v not in PosScannerConnectionChoices.values:
                 errors[key] = ["Pick USB, wireless dongle or Bluetooth."]
+        elif field == "mode":
+            if v not in PosScannerModeChoices.values:
+                errors[key] = ["Pick keyboard or USB serial."]
         elif field == "reads_qr":
             v = bool(v)
         else:
@@ -118,4 +133,27 @@ def seen(s, code):
         last_seen_at=now, last_code=code, last_matched=matched, scans_on=today, total_scans=F("total_scans") + 1,
         scans_that_day=(F("scans_that_day") + 1) if same_day else 1)
     s.refresh_from_db()
+    return s
+
+
+def presence(s, plugged_in, vendor_id=None, product_id=None):
+    """The till's report on a serial scanner: plugged in or pulled out, and the
+    USB identity the browser read from the port."""
+    s.plugged_in = bool(plugged_in)
+    s.plugged_at = timezone.now()
+    fields = ["plugged_in", "plugged_at", "updated_at"]
+    for name, v in (("usb_vendor_id", vendor_id), ("usb_product_id", product_id)):
+        if v is not None:
+            try:
+                v = int(v)
+            except (TypeError, ValueError):
+                raise PosRefused({name: ["A USB id is a number."]}) from None
+            if not 0 <= v <= 0xFFFF:
+                raise PosRefused({name: ["A USB id is 0 to 65535."]})
+            setattr(s, name, v)
+            fields.append(name)
+    if s.mode != PosScannerModeChoices.SERIAL:
+        s.mode = PosScannerModeChoices.SERIAL
+        fields.append("mode")
+    s.save(update_fields=fields)
     return s

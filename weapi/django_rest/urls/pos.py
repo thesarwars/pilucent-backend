@@ -13,5 +13,6 @@ urlpatterns = [
     path(r"/scanners", v.PosScanners.as_view(), name="weapi.pos-scanners"),
     path(r"/scanners/<uuid:uid>", v.PosScannerOne.as_view(), name="weapi.pos-scanner"),
     path(r"/scanners/<uuid:uid>/seen", v.PosScannerSeen.as_view(), name="weapi.pos-scanner-seen"),
+    path(r"/scanners/<uuid:uid>/presence", v.PosScannerPresence.as_view(), name="weapi.pos-scanner-presence"),
     path(r"/parked/<uuid:uid>", v.PosParkedOne.as_view(), name="weapi.pos-parked-one"),
 ]
