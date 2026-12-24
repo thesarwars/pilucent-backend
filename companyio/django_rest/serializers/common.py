@@ -183,42 +183,25 @@ class PrivateCompanyUserWithPermissionSlimSerializer(CompanyUserBaseSerializer):
         ] + CompanyUserBaseSerializer.Meta.fields
         read_only_fields = fields
 
+    @staticmethod
+    def _group(permissions):
+        # One query with the content type joined, instead of one per permission.
+        permission_dict = {}
+        rows = (
+            permissions.order_by("content_type__app_label", "content_type__model", "codename")
+            .values_list("id", "codename", "content_type__app_label", "content_type__model")
+            .distinct()
+        )
+        for pk, codename, app_label, model_name in rows:
+            models = permission_dict.setdefault(app_label, {"model": {}})["model"]
+            models.setdefault(model_name, []).append({"id": pk, "codename": codename})
+        return {"app_label": permission_dict}
+
     def get_ext_permissions(self, obj):
-        permission_dict = {}
-        for permission in obj.permission.all():
-            app_label = permission.content_type.app_label
-            model_name = permission.content_type.model
-            
-            if app_label not in permission_dict:
-                permission_dict[app_label] = {"model" : {}}
-                
-            if model_name not in  permission_dict[app_label]["model"]:
-                permission_dict[app_label]["model"][model_name] = []
-                
-            permission_dict[app_label]["model"][model_name].append({
-                    "id" :permission.id,
-                    "codename" : permission.codename,
-                })
-        return {"app_label" : permission_dict}
-    
+        return self._group(obj.permission.all())
+
     def get_role_permissions(self, obj):
-        permission_dict = {}
         if obj.user.is_superuser:
             return {"app_label": {"all_permissions": True}}
-
-        seen = set()
-        for role in obj.roles.all():
-            for permission in role.permission.all():
-                if permission.id in seen:
-                    continue
-                seen.add(permission.id)
-                app_label = permission.content_type.app_label
-                model_name = permission.content_type.model
-                if app_label not in permission_dict:
-                    permission_dict[app_label] = {"model": {}}
-                if model_name not in permission_dict[app_label]["model"]:
-                    permission_dict[app_label]["model"][model_name] = []
-                permission_dict[app_label]["model"][model_name].append(
-                    {"id": permission.id, "codename": permission.codename}
-                )
-        return {"app_label": permission_dict}
+        from django.contrib.auth.models import Permission
+        return self._group(Permission.objects.filter(companyrole__in=obj.roles.all()))
