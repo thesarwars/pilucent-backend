@@ -9,11 +9,11 @@ from django.utils import timezone
 from ..models import PosCounter, PosScanner, PosScannerConnectionChoices, PosScannerModeChoices
 from .counter import PosRefused, find_code
 
-LIVE = timedelta(minutes=10)  # a scan within this is "Connected"
-IDLE = timedelta(hours=12)
-# A till holding a serial scanner says so every minute; silence past this means
-# the till closed the page or lost its connection, so the state is unknown.
-PRESENCE = timedelta(minutes=3)  # within this is "Idle"; older is "Not seen"
+LIVE = timedelta(minutes=10)  # keyboard mode: a scan within this is "Scanning"
+IDLE = timedelta(hours=12)  # within this is "Quiet"; older is "Not used lately"
+# A till holding a serial scanner reports every 30 seconds; three missed reports
+# mean the till closed the page or lost its connection, so the state is unknown.
+PRESENCE = timedelta(seconds=90)
 FIELDS = {"name": "name", "brand": "brand", "model": "model", "serialNumber": "serial_number",
           "connection": "connection", "readsQr": "reads_qr", "keyGapMs": "key_gap_ms", "minLength": "min_length",
           "prefix": "prefix", "suffix": "suffix", "mode": "mode"}

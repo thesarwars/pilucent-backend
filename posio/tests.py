@@ -218,6 +218,6 @@ class SerialScannerTests(ScannerTests):
                          ("CONNECTED", "SERIAL", 59473, 4098))
         self.assertEqual(self.api.post(url, {"pluggedIn": False}, format="json").json()["status"], "UNPLUGGED")
         s = PosScanner.objects.get(uid=uid)
-        s.plugged_at = timezone.now() - timedelta(minutes=5)
+        s.plugged_at = timezone.now() - timedelta(minutes=2)
         self.assertEqual(scanners.status(s), "UNKNOWN")
         self.assertEqual(self.api.post(url, {"pluggedIn": True, "usbVendorId": "x"}, format="json").status_code, 400)
