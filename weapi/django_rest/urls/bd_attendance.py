@@ -7,6 +7,7 @@ from ..views import bd_attendance as v
 urlpatterns = [
     path(r"/sites", v.AttendanceSites.as_view(), name="weapi.bd-attendance-sites"),
     path(r"/grid", v.AttendanceGrid.as_view(), name="weapi.bd-attendance-grid"),
+    path(r"/today", v.AttendanceToday.as_view(), name="weapi.bd-attendance-today"),
     path(r"/day", v.AttendanceDay.as_view(), name="weapi.bd-attendance-day"),
     path(r"/exceptions", v.AttendanceExceptions.as_view(), name="weapi.bd-attendance-exceptions"),
     path(r"/exceptions/resolve", v.AttendanceResolve.as_view(), name="weapi.bd-attendance-resolve"),

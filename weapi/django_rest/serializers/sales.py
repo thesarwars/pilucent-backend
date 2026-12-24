@@ -83,6 +83,7 @@ from fileroomio.django_rest.services.files import FileService
 
 from journalio.models import JournalEntry
 from journalio.django_rest.services.journals import JournalEntryService
+from weapi.django_rest.helpers.payment_posting import post_payment_receive
 from journalio.choices import (
     JournalEntryStatusChoices,
     JournalEntryKindChoices,
@@ -1247,80 +1248,9 @@ class PrivateWeSalePaymentReceiveListSerializer(CompanyScopedRelatedFieldsMixin,
                 object=sale_payment_receive,
             )
 
-        update_opening_balance(
-            customer,
-            "debit",
-            total,
-            0,
-        )
-
-        # A payment received CREDITS the receivable -- the customer owes less --
-        # and DEBITS wherever the money lands. Both sides are fixed by the
-        # transaction and both accounts are user-chosen, so neither can be
-        # assumed to be an asset.
-        receivable_action = action_for_side(
-            receivable_account.kind, JournalEntryConnectorKindChoices.CREDIT
-        )
-        update_opening_balance(
-            receivable_account,
-            balance_operation_for_action(receivable_action),
-            total,
-            0,
-        )
-
-        connector_data.append(
-            (
-                receivable_account,
-                receivable_action,
-                total,
-                receivable_account.opening_balance,
-                None,
-            )
-        )
-        # `total`, not `deposit`. The balance move here used `deposit_total`
-        # while the connector beside it, the entry's own amount and the
-        # connector total all used `total` -- so on any payment where the two
-        # payload fields differ, this account's stored balance moved by one
-        # figure and its journal line recorded another. `deposit_total` was
-        # read exactly once in this method, here.
-        deposit_action = action_for_side(
-            deposit_to.kind, JournalEntryConnectorKindChoices.DEBIT
-        )
-        update_opening_balance(
-            deposit_to,
-            balance_operation_for_action(deposit_action),
-            total,
-            0,
-        )
-
-        connector_data.append(
-            (
-                deposit_to,
-                deposit_action,
-                total,
-                deposit_to.opening_balance,
-                None,
-            )
-        )
-
-        # Creating journal entry
-        journal_entry = JournalEntryService.create_journal_entry(
-            amount=validated_data["total"],
-            status=JournalEntryStatusChoices.PUBLISHED,
-            kind=JournalEntryKindChoices.SALE_PAYMENT_RECEIVE,
-            is_transaction=False,
-            is_journal_entry=True,
-            company=company,
-            object=sale_payment_receive,
-        )
-        JournalEntryService.create_journal_entry_connector(
-            connector_data=connector_data,
-            total=total,
-            request_kind=JournalEntryConnectorRequestKindChoices.CREATED,
-            journal_entry=journal_entry,
-            customer=customer,
-            created_by=user.get_employee(),
-        )
+        # The money: shared with the point of sale, which takes one payment per tender.
+        post_payment_receive(sale_payment_receive, receivable_account=receivable_account,
+                             created_by=user.get_employee())
 
         # Email sending
         title = "PAYMENT RECEIVE"
