@@ -9,5 +9,6 @@ urlpatterns = [
     path(r"/checkout", v.PosCheckout.as_view(), name="weapi.pos-checkout"),
     path(r"/sales", v.PosSales.as_view(), name="weapi.pos-sales"),
     path(r"/parked", v.PosParked.as_view(), name="weapi.pos-parked"),
+    path(r"/sizes/<uuid:uid>", v.PosSizeOne.as_view(), name="weapi.pos-size"),
     path(r"/parked/<uuid:uid>", v.PosParkedOne.as_view(), name="weapi.pos-parked-one"),
 ]

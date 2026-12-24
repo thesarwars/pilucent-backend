@@ -108,6 +108,14 @@ class CounterTests(TestCase):
         self.assertFalse(PosParkedBill.objects.exists())
         self.assertEqual(PosSale.objects.get().number, 1)
 
+    def test_a_box_barcode(self):
+        pos.set_barcode(self.company, self.oxford.uid, "8941100500016")
+        self.assertEqual(pos.find_code(self.company, "8941100500016")["size"]["uid"], str(self.oxford.uid))
+        with self.assertRaises(pos.PosRefused) as clash:
+            pos.set_barcode(self.company, self.sandal.uid, "8941100500016")
+        self.assertEqual(clash.exception.status, 409)
+        self.assertEqual(pos.set_barcode(self.company, self.oxford.uid, "")["barcode"], "APX-MF-1201-42")
+
     def test_demo_is_idempotent_and_costed(self):
         self.assertEqual(demo.seed(self.company), 0)
         sizes = PosStyleSize.objects.filter(company=self.company)

@@ -372,3 +372,21 @@ def customers(counter, q=""):
                 .exclude(status__in=["REMOVED", "DRAFT"]).values_list("customer").annotate(d=Sum("due_total")))
     return [{"uid": str(c.uid), "name": c.display_name or c.first_name, "phone": c.telephone_number or None,
              "due": str(taka(dues.get(c.pk) or 0))} for c in qs.order_by("display_name")[:50]]
+
+
+def set_barcode(company, uid, barcode):
+    """Use a code already on the box (an EAN, a supplier's label) instead of
+    the SKU. Blank returns the size to its SKU."""
+    z = PosStyleSize.objects.select_related("product").filter(company=company, uid=uid).first()
+    if z is None:
+        raise PosRefused({"barcode": ["No such size."]}, status=404)
+    code = (barcode or "").strip() or z.product.sku
+    if len(code) > 64 or any(not (32 <= ord(c) <= 126) for c in code):
+        raise PosRefused({"barcode": ["A barcode is up to 64 plain letters, digits and symbols."]})
+    clash = PosStyleSize.objects.filter(company=company, barcode__iexact=code).exclude(pk=z.pk).select_related(
+        "style").first()
+    if clash:
+        raise PosRefused({"barcode": [f"{code} is already {clash.style.name} size {clash.size}."]}, status=409)
+    z.barcode = code
+    z.save(update_fields=["barcode", "updated_at"])
+    return size_out(z)

@@ -120,3 +120,9 @@ class PosParkedOne(PosView):
         self.refuse_unless_seller()
         get_object_or_404(PosParkedBill, uid=uid, company=self.company()).delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class PosSizeOne(PosView):
+    def patch(self, request, uid):
+        self.refuse_unless_seller()
+        return Response(pos.set_barcode(self.company(), uid, request.data.get("barcode")))
