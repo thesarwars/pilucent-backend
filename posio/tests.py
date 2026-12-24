@@ -14,7 +14,7 @@ from journalio.models import JournalEntry
 from salesio.models import Sale, SalePaymentReceive
 from stockio.models import StockMovement
 
-from .models import PosParkedBill, PosSale, PosStyleSize
+from .models import PosParkedBill, PosSale, PosScanner, PosStyleSize
 from .services import counter as pos
 from .services import demo
 
@@ -154,3 +154,51 @@ class CounterApiTests(ApiMixin, TestCase):
         self.assertEqual(short.status_code, 400)
         self.assertIn("Still to pay", short.json()["errors"][0]["messages"][0])
         self.assertEqual(len(self.api.get("/api/v1/we/pos/sales").json()["sales"]), 1)
+
+
+class ScannerTests(ApiMixin, TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        call_command("create_chart_of_account_category", verbosity=0)
+
+    def setUp(self):
+        super().setUp()
+        self.company = Company.objects.create(name="Rahim Shoes", kind="ECOMMERCE")
+        pos.ensure_counter(self.company)
+        demo.seed(self.company)
+        user = make_user(self.company, "owner@test.com")
+        make_company_admin(user, self.company)
+        self.api = self.client_for(user)
+
+    def test_add_scan_and_see_it_live(self):
+        r = self.api.post("/api/v1/we/pos/scanners", {"name": "Till 1 scanner", "brand": "Netum", "model": "C750",
+                                                      "readsQr": True}, format="json")
+        self.assertEqual(r.status_code, 201, r.content)
+        uid = r.json()["uid"]
+        self.assertEqual(r.json()["status"], "NEVER")
+        seen = self.api.post(f"/api/v1/we/pos/scanners/{uid}/seen", {"code": "APX-MF-1201-42"}, format="json").json()
+        self.assertEqual((seen["status"], seen["lastMatched"], seen["scansToday"]), ("LIVE", True, 1))
+        seen = self.api.post(f"/api/v1/we/pos/scanners/{uid}/seen", {"code": "NOT-A-SHOE"}, format="json").json()
+        self.assertEqual((seen["lastMatched"], seen["scansToday"], seen["totalScans"]), (False, 2, 2))
+
+    def test_settings_are_checked(self):
+        r = self.api.post("/api/v1/we/pos/scanners", {"name": "", "keyGapMs": 5}, format="json")
+        self.assertEqual(r.status_code, 400)
+        fields = {e["field"] for e in r.json()["errors"]}
+        self.assertTrue({"name", "key_gap_ms"} <= fields or {"name", "keyGapMs"} <= fields, fields)
+
+    def test_switched_off_and_status_ages(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from .services import scanners
+        uid = self.api.post("/api/v1/we/pos/scanners", {"name": "Spare"}, format="json").json()["uid"]
+        self.api.patch(f"/api/v1/we/pos/scanners/{uid}", {"isActive": False}, format="json")
+        r = self.api.post(f"/api/v1/we/pos/scanners/{uid}/seen", {"code": "X"}, format="json")
+        self.assertEqual(r.status_code, 409)
+        s = PosScanner.objects.get(uid=uid)
+        s.is_active, s.last_seen_at = True, timezone.now() - timedelta(hours=2)
+        self.assertEqual(scanners.status(s), "IDLE")
+        s.last_seen_at = timezone.now() - timedelta(days=2)
+        self.assertEqual(scanners.status(s), "STALE")

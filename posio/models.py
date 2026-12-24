@@ -124,3 +124,47 @@ class PosParkedBill(BaseModelWithUID):
 
     class Meta:
         ordering = ("created_at",)
+
+
+class PosScannerConnectionChoices(models.TextChoices):
+    USB = "USB", "USB cable"
+    WIRELESS = "WIRELESS", "2.4 GHz wireless dongle"
+    BLUETOOTH = "BLUETOOTH", "Bluetooth"
+
+
+class PosScanner(BaseModelWithUID):
+    """A barcode scanner at a counter.
+
+    A scanner is a keyboard to the computer, and a browser may not read a
+    keyboard's identity, so what it is (brand, model) is entered by the shop and
+    which one a till has is remembered by that till's browser, linked by a test
+    scan. Its status is what it has done: every scan at the counter is a
+    heartbeat. The read settings are applied by the counter when telling a scan
+    from typing.
+    """
+
+    company = models.ForeignKey("companyio.Company", on_delete=models.CASCADE, related_name="+")
+    counter = models.ForeignKey(PosCounter, on_delete=models.CASCADE, related_name="scanners")
+    name = models.CharField(max_length=120)
+    brand = models.CharField(max_length=80, blank=True, default="")
+    model = models.CharField(max_length=80, blank=True, default="")
+    serial_number = models.CharField(max_length=80, blank=True, default="")
+    connection = models.CharField(max_length=10, choices=PosScannerConnectionChoices.choices,
+                                  default=PosScannerConnectionChoices.USB)
+    reads_qr = models.BooleanField(default=False)
+    # How the counter tells this scanner's burst from a person typing.
+    key_gap_ms = models.PositiveSmallIntegerField(default=50)
+    min_length = models.PositiveSmallIntegerField(default=4)
+    prefix = models.CharField(max_length=10, blank=True, default="")
+    suffix = models.CharField(max_length=10, blank=True, default="")
+    is_active = models.BooleanField(default=True)
+    last_seen_at = models.DateTimeField(null=True, blank=True)
+    last_code = models.CharField(max_length=64, blank=True, default="")
+    last_matched = models.BooleanField(default=False)
+    scans_on = models.DateField(null=True, blank=True)
+    scans_that_day = models.PositiveIntegerField(default=0)
+    total_scans = models.PositiveIntegerField(default=0)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+")
+
+    class Meta:
+        ordering = ("counter", "name")

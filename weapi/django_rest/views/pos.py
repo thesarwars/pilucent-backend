@@ -12,8 +12,9 @@ from rest_framework.views import APIView
 from common.django_rest.permissions.company_subscription import HaveSubscription
 from customerio.models import Customer
 from employeeio.services.salary_access import has_company_permission
-from posio.models import PosParkedBill, PosSale
+from posio.models import PosParkedBill, PosSale, PosScanner
 from posio.services import counter as pos
+from posio.services import scanners
 from posio.services.counter import PosRefused
 
 from ..serializers.bd_employees import ui_errors
@@ -126,3 +127,41 @@ class PosSizeOne(PosView):
     def patch(self, request, uid):
         self.refuse_unless_seller()
         return Response(pos.set_barcode(self.company(), uid, request.data.get("barcode")))
+
+
+class PosScanners(PosView):
+    def get(self, request):
+        from posio.models import PosCounter
+        counters = [{"uid": str(c.uid), "name": c.name} for c in PosCounter.objects.filter(company=self.company(),
+                                                                                         is_active=True)]
+        return Response({"scanners": scanners.listing(self.company()), "counters": counters,
+                         "can": {"manage": self.may_sell()}})
+
+    def post(self, request):
+        self.refuse_unless_seller()
+        s = scanners.add(self.company(), request.data, user=request.user)
+        return Response(scanners.scanner_out(s), status=status.HTTP_201_CREATED)
+
+
+class PosScannerOne(PosView):
+    def scanner(self, uid):
+        return get_object_or_404(PosScanner.objects.select_related("counter"), uid=uid, company=self.company())
+
+    def patch(self, request, uid):
+        self.refuse_unless_seller()
+        return Response(scanners.scanner_out(scanners.edit(self.scanner(uid), request.data)))
+
+    def delete(self, request, uid):
+        self.refuse_unless_seller()
+        self.scanner(uid).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class PosScannerSeen(PosView):
+    """A scan at the counter, or a test scan in setup. Any cashier may report one."""
+
+    def post(self, request, uid):
+        s = get_object_or_404(PosScanner.objects.select_related("counter"), uid=uid, company=self.company())
+        if not s.is_active:
+            raise PosRefused({"scanner": ["This scanner is switched off in setup."]}, status=409)
+        return Response(scanners.scanner_out(scanners.seen(s, request.data.get("code"))))

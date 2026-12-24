@@ -10,5 +10,8 @@ urlpatterns = [
     path(r"/sales", v.PosSales.as_view(), name="weapi.pos-sales"),
     path(r"/parked", v.PosParked.as_view(), name="weapi.pos-parked"),
     path(r"/sizes/<uuid:uid>", v.PosSizeOne.as_view(), name="weapi.pos-size"),
+    path(r"/scanners", v.PosScanners.as_view(), name="weapi.pos-scanners"),
+    path(r"/scanners/<uuid:uid>", v.PosScannerOne.as_view(), name="weapi.pos-scanner"),
+    path(r"/scanners/<uuid:uid>/seen", v.PosScannerSeen.as_view(), name="weapi.pos-scanner-seen"),
     path(r"/parked/<uuid:uid>", v.PosParkedOne.as_view(), name="weapi.pos-parked-one"),
 ]
