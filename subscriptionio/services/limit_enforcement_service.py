@@ -99,6 +99,12 @@ class LimitEnforcementService:
         *,
         projected_usage: int | None = None,
     ) -> LimitCheckResult:
+        from subscriptionio.services.entitlement_service import subscriptions_enabled
+
+        if not subscriptions_enabled():
+            return LimitCheckResult(allowed=True, metric_code=metric_code,
+                                    usage=projected_usage if projected_usage is not None else 0,
+                                    included_quantity=None, enforcement_mode=None)
         included, enforcement_mode, plan_limit = cls._resolve_limit_config(
             company, metric_code
         )

@@ -150,6 +150,10 @@ class Company(BaseModelWithUID):
         )
 
     def is_company_subscribed(self):
+        from subscriptionio.services.entitlement_service import subscriptions_enabled
+
+        if not subscriptions_enabled():
+            return True  # one package for everyone
         return (
             CompanySubscriptionKindChoices.COMPANY_SUBSCRIPTION
             in self.get_active_subscription_kinds()

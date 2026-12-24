@@ -20,6 +20,13 @@ class PrivateWeDetailsSerializer(ModelSerializer):
     is_accountant_subscription = BooleanField(
         read_only=True, source="is_accountant_subscribed"
     )
+    # False when the install runs one package for everyone: hide billing.
+    subscriptions_enabled = SerializerMethodField(read_only=True)
+
+    def get_subscriptions_enabled(self, _obj):
+        from subscriptionio.services.entitlement_service import subscriptions_enabled
+
+        return subscriptions_enabled()
 
     class Meta:
         model = Company
@@ -41,6 +48,7 @@ class PrivateWeDetailsSerializer(ModelSerializer):
             "logo",
             "is_company_subscription",
             "is_accountant_subscription",
+            "subscriptions_enabled",
             "created_at",
             "updated_at",
         ]

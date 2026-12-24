@@ -163,6 +163,7 @@ class AccessPolicy:
                 )
 
         return {
+            "subscriptions_enabled": entitlements.get("subscriptions_enabled", True),
             "subscription_status": entitlements.get("subscription_status"),
             "plan_title": entitlements.get("plan_title"),
             "plan_version": entitlements.get("plan_version"),
