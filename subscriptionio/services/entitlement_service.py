@@ -3,6 +3,7 @@ from typing import Any
 
 from dateutil.relativedelta import relativedelta
 
+from django.conf import settings
 from django.utils.timezone import now
 
 from paymentio.choices import PaymentInformationKindChoices
@@ -38,6 +39,11 @@ BILLING_ONLY_STATUSES = {
     CompanySubscriptionStatusChoices.CANCELED,
     CompanySubscriptionStatusChoices.EXPIRED,
 }
+
+
+def subscriptions_enabled() -> bool:
+    """False when the install runs one package for everyone (no plans)."""
+    return getattr(settings, "SUBSCRIPTIONS_ENABLED", True)
 
 
 @dataclass
@@ -222,6 +228,9 @@ class EntitlementService:
             )
         )
 
+        if not subscriptions_enabled():
+            return EntitlementResult(allowed=True, feature_code=feature_code, legacy_field=legacy_field)
+
         if not company_subscription:
             return EntitlementResult(
                 allowed=False,
@@ -355,6 +364,20 @@ class EntitlementService:
     def get_entitlements(cls, company, use_cache: bool = True) -> dict[str, Any]:
         if not company:
             return {"features": {}, "limits": {}, "subscription_status": None}
+
+        if not subscriptions_enabled():
+            features = dict.fromkeys(LEGACY_FEATURE_FIELDS, True)
+            features.update(dict.fromkeys(
+                SubscriptionFeature.objects.filter(is_active=True).values_list("code", flat=True), True))
+            return {
+                "features": features,
+                "limits": {},
+                "subscription_status": CompanySubscriptionStatusChoices.ACTIVE,
+                "plan_title": None,
+                "plan_version": None,
+                "trial_period_days": 0,
+                "subscriptions_enabled": False,
+            }
 
         if use_cache:
             cached = get_cached_entitlements(company.id)

@@ -965,3 +965,39 @@ class PlanChangeServiceTests(TestCase):
                 status="SCHEDULED",
             ).exists()
         )
+
+
+class SubscriptionsSwitchTests(TestCase):
+    """SUBSCRIPTIONS_ENABLED=False: one package for everyone."""
+
+    setUp = LimitEnforcementServiceTests.setUp
+
+    def test_off_allows_a_feature_the_plan_leaves_out(self):
+        from django.test import override_settings
+
+        self.assertFalse(EntitlementService.check_feature(self.company, "is_payroll").allowed)
+        with override_settings(SUBSCRIPTIONS_ENABLED=False):
+            self.assertTrue(EntitlementService.check_feature(self.company, "is_payroll").allowed)
+
+    def test_off_allows_a_company_with_no_subscription(self):
+        from django.test import override_settings
+
+        bare = Company.objects.create(name="Bare Co", title="Bare Co")
+        self.assertFalse(EntitlementService.check_feature(bare, "is_sales").allowed)
+        with override_settings(SUBSCRIPTIONS_ENABLED=False):
+            self.assertTrue(EntitlementService.check_feature(bare, "is_sales").allowed)
+            got = EntitlementService.get_entitlements(bare)
+            self.assertFalse(got["subscriptions_enabled"])
+            self.assertTrue(got["features"]["is_payroll"])
+            self.assertEqual(got["limits"], {})
+
+    def test_off_lifts_the_hard_limit(self):
+        from django.test import override_settings
+        from employeeio.models import Employee
+
+        for n in (1, 2):
+            Employee.objects.create(company=self.company, code=f"EMP-000{n}", name_en=f"E{n}", status="ACTIVE")
+        self.assertFalse(LimitEnforcementService.check_create_allowed(self.company, LimitMetricChoices.EMPLOYEE).allowed)
+        with override_settings(SUBSCRIPTIONS_ENABLED=False):
+            self.assertTrue(
+                LimitEnforcementService.check_create_allowed(self.company, LimitMetricChoices.EMPLOYEE).allowed)

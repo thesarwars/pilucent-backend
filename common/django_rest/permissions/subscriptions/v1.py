@@ -12,6 +12,7 @@ from subscriptionio.choices import (
     SubscriptionStatusChoices,
 )
 from subscriptionio.models import CompanySubscription
+from subscriptionio.services.entitlement_service import subscriptions_enabled
 
 from ...helpers.payment_helpers import get_subscription_period
 
@@ -25,6 +26,8 @@ class HaveSubscriptionV1(permissions.IsAuthenticated):
     )
 
     def _has_subscription(self, request, view):
+        if not subscriptions_enabled():
+            return super().has_permission(request, view)
         user = request.user
         company = user.get_active_company() if not user.is_anonymous else False
         company_subscription = CompanySubscription.objects.filter(

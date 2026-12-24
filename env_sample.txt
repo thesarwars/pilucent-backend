@@ -69,3 +69,6 @@ TAXBANDITS_USER_TOKEN=
 # AI
 GEMINI_API_KEY=
 OPENAI_API_KEY=
+
+# One package for everyone: False turns off plans, feature gates and limits.
+SUBSCRIPTIONS_ENABLED=True

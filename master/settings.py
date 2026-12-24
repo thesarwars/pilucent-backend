@@ -671,3 +671,9 @@ LOGGING = {
         },
     },
 }
+
+
+# Subscriptions. With SUBSCRIPTIONS_ENABLED=False every company gets every
+# feature and no plan limits: one package for everyone. Plans, prices and
+# Stripe records are kept, so turning it back on restores billing as it was.
+SUBSCRIPTIONS_ENABLED = os.environ.get("SUBSCRIPTIONS_ENABLED", "True") == "True"
