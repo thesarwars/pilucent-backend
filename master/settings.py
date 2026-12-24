@@ -99,6 +99,7 @@ PILUCENT_APPS = [
     "leaveledgerio",
     "idcardio",
     "intakeio",
+    "posio",
     "paylibio",
     "paysetio",
     "payrunio",

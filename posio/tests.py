@@ -1,0 +1,148 @@
+"""The counter end to end: a bill posts like any invoice, and every journal it
+writes balances -- summed off the connectors, since the poster only logs an
+imbalance."""
+
+from decimal import Decimal
+
+from django.core.management import call_command
+from django.test import TestCase
+
+from companyio.models import Company
+from customerio.models import Customer
+from employeeio.test_support import ApiMixin, make_company_admin, make_user
+from journalio.models import JournalEntry
+from salesio.models import Sale, SalePaymentReceive
+from stockio.models import StockMovement
+
+from .models import PosParkedBill, PosSale, PosStyleSize
+from .services import counter as pos
+from .services import demo
+
+
+class CounterTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        call_command("create_chart_of_account_category", verbosity=0)
+
+    def setUp(self):
+        self.company = Company.objects.create(name="Rahim Shoes", kind="ECOMMERCE")
+        self.counter = pos.ensure_counter(self.company)
+        demo.seed(self.company)
+        self.oxford = PosStyleSize.objects.get(company=self.company, barcode="APX-MF-1201-42")
+        self.sandal = PosStyleSize.objects.get(company=self.company, barcode="BAT-WS-4320-38")
+        self.farhana = Customer.objects.create(company=self.company, first_name="Farhana", display_name="Farhana Akter")
+
+    def bill(self, **kw):
+        args = dict(lines=[{"size": str(self.oxford.uid), "qty": 1}, {"size": str(self.sandal.uid), "qty": 2}],
+                    discount={"kind": "p", "value": 0}, tenders={"cash": 6270})
+        args.update(kw)
+        return pos.checkout(self.counter, **args)
+
+    def assertBalanced(self, entry):
+        rows = list(entry.journalentryconnector_set.all())
+        debit = sum(Decimal(r.debit or 0) for r in rows)
+        credit = sum(Decimal(r.credit or 0) for r in rows)
+        self.assertEqual(debit, credit, f"{entry.kind}: debit {debit} credit {credit}: " + "; ".join(
+            f"{r.account.title} {r.debit}/{r.credit}" for r in rows))
+
+    def entries(self, sale):
+        out = list(JournalEntry.objects.filter(sale=sale))
+        for p in SalePaymentReceive.objects.filter(salepaymentreceiveitem__sale=sale):
+            out += list(JournalEntry.objects.filter(sale_payment_receive=p))
+        return out
+
+    def test_the_design_bill(self):
+        """Oxford 42 and two sandals, 3,490 + 2 x 1,390 = 6,270, VAT 7.5% inside."""
+        before = self.oxford.product.quantity
+        r = self.bill()
+        self.assertEqual((r["total"], r["vat"], r["change"], r["due"]), ("6270", "437.44", "0", "0"))
+        sale = Sale.objects.get(invoice_id=r["invoice"])
+        self.assertEqual(sale.status, "PAID")
+        entries = self.entries(sale)
+        self.assertEqual(len(entries), 2)  # the invoice, and the cash received
+        for e in entries:
+            self.assertBalanced(e)
+        self.oxford.product.refresh_from_db()
+        self.assertEqual(self.oxford.product.quantity, before - 1)
+        self.assertEqual(StockMovement.objects.filter(sale_item__sale=sale, movement_type="SALE").count(), 2)
+
+    def test_a_split_payment_with_change(self):
+        r = self.bill(discount={"kind": "p", "value": 10}, tenders={"bkash": 3000, "cash": 3000})
+        # 6,270 less 627 = 5,643: bKash 3,000, cash 2,643 applied, 357 back.
+        self.assertEqual((r["total"], r["discount"], r["change"]), ("5643", "627", "357"))
+        sale = Sale.objects.get(invoice_id=r["invoice"])
+        paid = {p.payment_method.title: p.total for p in SalePaymentReceive.objects.filter(
+            salepaymentreceiveitem__sale=sale)}
+        self.assertEqual(paid, {"bKash": Decimal("3000.000"), "Cash": Decimal("2643.000")})
+        for e in self.entries(sale):
+            self.assertBalanced(e)
+
+    def test_due_needs_a_customer_and_stays_on_the_invoice(self):
+        with self.assertRaises(pos.PosRefused):
+            self.bill(tenders={"cash": 2000, "due": 4270})
+        r = self.bill(tenders={"cash": 2000, "due": 4270}, customer=self.farhana)
+        sale = Sale.objects.get(invoice_id=r["invoice"])
+        self.assertEqual((sale.status, sale.due_total), ("OPEN", Decimal("4270.000")))
+        self.assertEqual(pos.customers(self.counter)[0]["due"], "4270")
+        for e in self.entries(sale):
+            self.assertBalanced(e)
+
+    def test_what_is_refused(self):
+        with self.assertRaises(pos.PosRefused):  # short
+            self.bill(tenders={"cash": 6000})
+        with self.assertRaises(pos.PosRefused):  # change only from cash
+            self.bill(tenders={"card": 7000})
+        with self.assertRaises(pos.PosRefused) as caught:  # more than is on the shelf
+            self.bill(lines=[{"size": str(self.oxford.uid), "qty": 99}], tenders={"cash": 999999})
+        self.assertEqual(caught.exception.status, 409)
+        self.assertFalse(Sale.objects.exists())
+
+    def test_a_scan(self):
+        self.assertEqual(pos.find_code(self.company, " apx-mf-1201-42 ")["size"]["uid"], str(self.oxford.uid))
+        self.assertEqual(pos.find_code(self.company, "APX-MF-1201"), {"kind": "style", "style": "APX-MF-1201"})
+        self.assertIsNone(pos.find_code(self.company, "NOPE"))
+
+    def test_parking_and_resuming(self):
+        bill = pos.park(self.counter, lines=[{"size": str(self.oxford.uid), "qty": 1}], discount={"kind": "p", "value": 5})
+        self.bill(lines=bill.lines, discount=bill.discount, tenders={"cash": 3316}, parked=bill.uid)
+        self.assertFalse(PosParkedBill.objects.exists())
+        self.assertEqual(PosSale.objects.get().number, 1)
+
+    def test_demo_is_idempotent_and_costed(self):
+        self.assertEqual(demo.seed(self.company), 0)
+        sizes = PosStyleSize.objects.filter(company=self.company)
+        self.assertEqual(sum(z.product.quantity for z in sizes), 759)
+        for e in JournalEntry.objects.filter(kind="PRODUCT_PRURCHASE")[:5]:
+            self.assertBalanced(e)
+
+
+class CounterApiTests(ApiMixin, TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        call_command("create_chart_of_account_category", verbosity=0)
+
+    def setUp(self):
+        super().setUp()
+        self.company = Company.objects.create(name="Rahim Shoes", kind="ECOMMERCE")
+        pos.ensure_counter(self.company)
+        demo.seed(self.company)
+        user = make_user(self.company, "cashier@test.com")
+        make_company_admin(user, self.company)
+        self.api = self.client_for(user)
+
+    def test_scan_then_sell(self):
+        got = self.api.get("/api/v1/we/pos").json()
+        self.assertEqual((len(got["styles"]), got["can"]["sell"]), (18, True))
+        hit = self.api.get("/api/v1/we/pos/scan", {"code": "APX-MF-1201-42"}).json()
+        self.assertEqual(hit["kind"], "size")
+        self.assertEqual(self.api.get("/api/v1/we/pos/scan", {"code": "XYZ"}).status_code, 404)
+        r = self.api.post("/api/v1/we/pos/checkout", {
+            "lines": [{"size": hit["size"]["uid"], "qty": 1}], "discount": {"kind": "t", "value": 90},
+            "tenders": {"cash": 3500}}, format="json")
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual((r.json()["total"], r.json()["change"]), ("3400", "100"))
+        short = self.api.post("/api/v1/we/pos/checkout", {
+            "lines": [{"size": hit["size"]["uid"], "qty": 1}], "tenders": {"cash": 10}}, format="json")
+        self.assertEqual(short.status_code, 400)
+        self.assertIn("Still to pay", short.json()["errors"][0]["messages"][0])
+        self.assertEqual(len(self.api.get("/api/v1/we/pos/sales").json()["sales"]), 1)

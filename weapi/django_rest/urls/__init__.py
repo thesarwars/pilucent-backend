@@ -36,6 +36,7 @@ urlpatterns = [
 
     path("/leave", include("weapi.django_rest.urls.bd_leave")),
 
+    path("/pos", include("weapi.django_rest.urls.pos")),
     path("/pay-bills", include("weapi.django_rest.urls.pay_bills")),
     path("/pay-library", include("weapi.django_rest.urls.bd_paylib")),
     path("/payroll-settings", include("weapi.django_rest.urls.bd_paysettings")),
