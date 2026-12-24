@@ -25,6 +25,21 @@ class PosCategoryChoices(models.TextChoices):
     OTHER = "O", "Other"
 
 
+class PosDeptChoices(models.TextChoices):
+    """The kind of goods, which decides how a label reads."""
+    SHOES = "S", "Shoes"
+    CLOTHING = "C", "Clothing"
+    COSMETICS = "B", "Cosmetics"
+    GROCERY = "G", "Grocery"
+    DRINKS = "D", "Drinks & cans"
+
+
+class PosStyleKindChoices(models.TextChoices):
+    ITEM = "ITEM", "Counted items, a shop code each"
+    LOOSE = "LOOSE", "Sold by weight, the weight inside the code"
+    PACKED = "PACKED", "Packed goods with the maker's barcode"
+
+
 class PosTenderChoices(models.TextChoices):
     CASH = "cash", "Cash"
     BKASH = "bkash", "bKash"
@@ -67,7 +82,15 @@ class PosStyle(BaseModelWithUID):
     name = models.CharField(max_length=160)
     brand = models.CharField(max_length=80, blank=True, default="")
     category = models.CharField(max_length=1, choices=PosCategoryChoices.choices, default=PosCategoryChoices.OTHER)
+    dept = models.CharField(max_length=1, choices=PosDeptChoices.choices, default=PosDeptChoices.SHOES)
+    kind = models.CharField(max_length=6, choices=PosStyleKindChoices.choices, default=PosStyleKindChoices.ITEM)
+    # A loose style's price is per kg, and its stock is held in grams.
     price = models.DecimalField(max_digits=19, decimal_places=3)
+    short_name = models.CharField(max_length=40, blank=True, default="")  # a label's first line
+    line2 = models.CharField(max_length=40, blank=True, default="")  # "250 ml", "50 g"
+    unit_note = models.CharField(max_length=40, blank=True, default="")  # "৳ 14 per 100 ml"
+    plu = models.CharField(max_length=5, blank=True, default="")  # loose goods: inside the weight code
+    weights = models.JSONField(default=list, blank=True)  # loose goods: [{"g": 1000, "ready": 14}]
     image_url = models.CharField(max_length=500, blank=True, default="")
     is_active = models.BooleanField(default=True)
 
@@ -81,7 +104,14 @@ class PosStyleSize(BaseModelWithUID):
 
     company = models.ForeignKey("companyio.Company", on_delete=models.CASCADE, related_name="+")
     style = models.ForeignKey(PosStyle, on_delete=models.CASCADE, related_name="sizes")
-    size = models.CharField(max_length=12)
+    # What tells it apart: a size, a shade, "Exp 02/27", "24 cans", "per kg".
+    size = models.CharField(max_length=24)
+    colour = models.CharField(max_length=40, blank=True, default="")
+    swatch = models.CharField(max_length=9, blank=True, default="")  # #rrggbb
+    batch = models.CharField(max_length=40, blank=True, default="")
+    expires_on = models.DateField(null=True, blank=True)
+    best_before = models.DateField(null=True, blank=True)
+    pack_count = models.PositiveIntegerField(default=1)  # a case or multipack of this many
     position = models.PositiveSmallIntegerField(default=0)
     product = models.OneToOneField("productio.Product", on_delete=models.PROTECT, related_name="pos_size")
     # What the scanner reads. Printed labels carry the SKU by default.
@@ -91,7 +121,7 @@ class PosStyleSize(BaseModelWithUID):
         ordering = ("style", "position")
         constraints = [
             models.UniqueConstraint(fields=["company", "barcode"], name="posio_size_barcode_unique"),
-            models.UniqueConstraint(fields=["style", "size"], name="posio_size_once_per_style"),
+            models.UniqueConstraint(fields=["style", "colour", "size"], name="posio_size_once_per_style"),
         ]
 
 

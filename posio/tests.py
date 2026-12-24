@@ -118,10 +118,56 @@ class CounterTests(TestCase):
 
     def test_demo_is_idempotent_and_costed(self):
         self.assertEqual(demo.seed(self.company), 0)
-        sizes = PosStyleSize.objects.filter(company=self.company)
+        sizes = PosStyleSize.objects.filter(company=self.company, style__dept="S")
         self.assertEqual(sum(z.product.quantity for z in sizes), 759)
         for e in JournalEntry.objects.filter(kind="PRODUCT_PRURCHASE")[:5]:
             self.assertBalanced(e)
+
+
+class GoodsTests(CounterTests):
+    """Clothing, cosmetics, loose groceries by weight, and packed goods."""
+
+    def sell(self, lines, cash):
+        return pos.checkout(self.counter, lines=lines, discount={"kind": "p", "value": 0}, tenders={"cash": cash})
+
+    def test_a_weight_label_names_the_loose_item_and_its_grams(self):
+        code = pos.weight_code("00101", 2000)
+        self.assertEqual(code, "2100101020001")
+        hit = pos.find_code(self.company, code)
+        self.assertEqual((hit["style"], hit["grams"]), ("PLU-00101", 2000))
+        self.assertIsNone(pos.find_code(self.company, code[:-1] + "9"))  # a wrong check digit is not a label
+
+    def test_loose_goods_sell_by_the_gram_and_the_books_balance(self):
+        rice = PosStyleSize.objects.get(company=self.company, style__plu="00101")
+        dal = PosStyleSize.objects.get(company=self.company, style__plu="00102")
+        before = rice.product.quantity
+        # 2 x 2 kg rice at 72 = 288; 500 g dal at 135 = 67.50: 355.50, taken as 355
+        r = self.sell([{"size": str(rice.uid), "qty": 2, "grams": 2000}, {"size": str(dal.uid), "qty": 1, "grams": 500}],
+                      355)
+        self.assertEqual((r["gross"], r["total"], r["discount"]), ("355.50", "355.00", "0.50"))
+        self.assertEqual([x["size"] for x in r["lines"]], ["2 kg", "500 g"])
+        rice.product.refresh_from_db()
+        self.assertEqual(before - rice.product.quantity, 4000)
+        sale = Sale.objects.get(invoice_id=r["invoice"])
+        for e in self.entries(sale):
+            self.assertBalanced(e)
+        with self.assertRaises(pos.PosRefused):  # loose goods need the grams
+            self.sell([{"size": str(rice.uid), "qty": 1}], 100)
+
+    def test_a_case_sells_at_its_own_price(self):
+        case = PosStyleSize.objects.get(company=self.company, product__sku="SOD-250-X24")
+        can = PosStyleSize.objects.get(company=self.company, product__sku="SOD-250")
+        r = self.sell([{"size": str(case.uid), "qty": 1}, {"size": str(can.uid), "qty": 2}], 850)
+        self.assertEqual(r["total"], "850")
+        self.assertEqual(pos.find_code(self.company, can.barcode)["size"]["sku"], "SOD-250")  # the maker's EAN
+
+    def test_clothing_and_cosmetics_details_reach_the_catalog(self):
+        styles = {x["code"]: x for x in pos.catalog(self.company)}
+        kurti = styles["KRT-2201"]
+        self.assertEqual((kurti["dept"], len(kurti["sizes"])), ("C", 15))
+        self.assertEqual({z["colour"] for z in kurti["sizes"]}, {"Maroon", "Teal", "Mustard"})
+        self.assertEqual(styles["LIP-310"]["sizes"][0]["bestBefore"], "2028-08-01")
+        self.assertEqual(styles["PLU-00101"]["weights"][0], {"g": 1000, "ready": 14})
 
 
 class CounterApiTests(ApiMixin, TestCase):
@@ -140,7 +186,7 @@ class CounterApiTests(ApiMixin, TestCase):
 
     def test_scan_then_sell(self):
         got = self.api.get("/api/v1/we/pos").json()
-        self.assertEqual((len(got["styles"]), got["can"]["sell"]), (18, True))
+        self.assertEqual((len(got["styles"]), got["can"]["sell"]), (28, True))  # 18 shoe styles, 10 other goods
         hit = self.api.get("/api/v1/we/pos/scan", {"code": "APX-MF-1201-42"}).json()
         self.assertEqual(hit["kind"], "size")
         self.assertEqual(self.api.get("/api/v1/we/pos/scan", {"code": "XYZ"}).status_code, 404)

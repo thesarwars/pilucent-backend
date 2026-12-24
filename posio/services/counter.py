@@ -41,7 +41,7 @@ from salesio.models import Sale, SaleItem, SalePaymentReceive, SalePaymentReceiv
 from weapi.django_rest.helpers.payment_posting import post_payment_receive
 from weapi.django_rest.helpers.sale_posting import post_sale_document
 
-from ..models import PosCounter, PosParkedBill, PosSale, PosStyle, PosStyleSize, PosTenderChoices
+from ..models import PosCounter, PosParkedBill, PosSale, PosStyle, PosStyleKindChoices, PosStyleSize, PosTenderChoices
 
 TENDERS = [t.value for t in PosTenderChoices]
 METHOD_TITLE = {"cash": "Cash", "bkash": "bKash", "nagad": "Nagad", "card": "Card"}
@@ -112,15 +112,49 @@ def ensure_counter(company, *, name="Counter 1", shop_name="", vat_rate=Decimal(
 # ----------------------------------------------------------------- catalog
 
 
+LOOSE = PosStyleKindChoices.LOOSE
+WEIGHT_PREFIX = "21"  # in-store EAN-13: 21 + PLU (5) + grams (5) + check
+
+
+def ean_check(digits12):
+    return str((10 - sum(int(c) * (3 if i % 2 else 1) for i, c in enumerate(digits12)) % 10) % 10)
+
+
+def weight_code(plu, grams):
+    body = WEIGHT_PREFIX + plu.zfill(5) + str(int(grams)).zfill(5)
+    return body + ean_check(body)
+
+
+def read_weight_code(code):
+    """(plu, grams) from a weight label's EAN-13, or None."""
+    if len(code) != 13 or not code.isdigit() or not code.startswith(WEIGHT_PREFIX):
+        return None
+    if ean_check(code[:12]) != code[12]:
+        return None
+    grams = int(code[7:12])
+    return (code[2:7], grams) if grams > 0 else None
+
+
+def item_price(z):
+    """A case or multipack has its own price; anything else sells at its style's."""
+    return taka(z.product.sale_price if z.pack_count > 1 else z.style.price)
+
+
 def size_out(z):
     return {"uid": str(z.uid), "size": z.size, "barcode": z.barcode, "sku": z.product.sku,
-            "stock": int(z.product.quantity or 0)}
+            "stock": int(z.product.quantity or 0), "colour": z.colour, "swatch": z.swatch, "batch": z.batch,
+            "expiresOn": z.expires_on.isoformat() if z.expires_on else None,
+            "bestBefore": z.best_before.isoformat() if z.best_before else None, "packCount": z.pack_count,
+            "price": str(item_price(z)) if z.pack_count > 1 else None}
 
 
 def style_out(s, sizes):
     stock = sum(z["stock"] for z in sizes)
     return {"uid": str(s.uid), "code": s.code, "name": s.name, "brand": s.brand, "category": s.category,
-            "price": str(taka(s.price)), "image": s.image_url or None, "stock": stock, "sizes": sizes}
+            "dept": s.dept, "kind": s.kind, "shortName": s.short_name, "line2": s.line2, "unitNote": s.unit_note,
+            "plu": s.plu, "weights": s.weights or [],
+            "price": str(s.price.normalize() if s.kind == LOOSE else taka(s.price)),
+            "image": s.image_url or None, "stock": stock, "sizes": sizes}
 
 
 def catalog(company):
@@ -140,6 +174,13 @@ def find_code(company, code):
     code = (code or "").strip().upper()
     if not code:
         return None
+    weighed = read_weight_code(code)
+    if weighed:
+        plu, grams = weighed
+        z = (PosStyleSize.objects.filter(company=company, style__plu=plu, style__kind=LOOSE)
+             .select_related("style", "product").first())
+        if z is not None:
+            return {"kind": "size", "style": z.style.code, "size": size_out(z), "grams": grams}
     z = (PosStyleSize.objects.filter(company=company, barcode__iexact=code).select_related("style", "product")
          .first())
     if z is None:
@@ -158,16 +199,47 @@ def find_code(company, code):
 
 @dataclass
 class Line:
+    """A bill line. A loose line is `qty` packs of `grams` each, priced per kg."""
+
     size: PosStyleSize
     qty: int
+    grams: int = 0
+
+    @property
+    def loose(self):
+        return bool(self.grams)
 
     @property
     def price(self):
-        return taka(self.size.style.price)
+        """One pack's or one item's price."""
+        if self.loose:
+            return (self.size.style.price * self.grams / 1000).quantize(CENT, rounding=ROUND_HALF_UP)
+        return item_price(self.size)
 
     @property
     def amount(self):
         return self.price * self.qty
+
+    @property
+    def units(self):
+        """What leaves the stock: items, or grams."""
+        return self.qty * self.grams if self.loose else self.qty
+
+    @property
+    def unit_price(self):
+        """Per stock unit, as the invoice line carries it: a gram's price for loose goods."""
+        return (self.size.style.price / 1000) if self.loose else self.price
+
+    @property
+    def label(self):
+        z = self.size
+        if self.loose:
+            return kg(self.grams)
+        return f"{z.colour} {z.size}".strip()
+
+
+def kg(grams):
+    return f"{grams / 1000:g} kg" if grams >= 1000 else f"{grams} g"
 
 
 def read_lines(company, raw, *, lock=False):
@@ -175,24 +247,31 @@ def read_lines(company, raw, *, lock=False):
         raise PosRefused({"lines": ["The bill is empty."]})
     wanted = {}
     for r in raw:
-        uid, qty = (r or {}).get("size"), (r or {}).get("qty")
+        uid, qty, grams = (r or {}).get("size"), (r or {}).get("qty"), (r or {}).get("grams") or 0
         try:
-            qty = int(qty)
+            qty, grams = int(qty), int(grams)
         except (TypeError, ValueError):
             raise PosRefused({"lines": ["Each line needs a whole quantity."]}) from None
         if qty < 1:
             raise PosRefused({"lines": ["A quantity is at least 1."]})
-        wanted[str(uid)] = wanted.get(str(uid), 0) + qty
-    qs = PosStyleSize.objects.filter(company=company, uid__in=list(wanted)).select_related("style", "product")
+        if not 0 <= grams <= 99999:
+            raise PosRefused({"lines": ["A weight is up to 99999 g."]})
+        key = (str(uid), grams)
+        wanted[key] = wanted.get(key, 0) + qty
+    uids = list({u for u, _ in wanted})
+    qs = PosStyleSize.objects.filter(company=company, uid__in=uids).select_related("style", "product")
     found = {str(z.uid): z for z in qs}
-    missing = [u for u in wanted if u not in found]
-    if missing:
-        raise PosRefused({"lines": ["A line names a size this shop does not sell."]})
+    if any(u not in found for u in uids):
+        raise PosRefused({"lines": ["A line names an item this shop does not sell."]})
+    for (u, g) in wanted:
+        if (found[u].style.kind == LOOSE) != bool(g):
+            raise PosRefused({"lines": [f"{found[u].style.name} is sold "
+                                        + ("by weight: give the grams." if not g else "by the piece.")]})
     if lock:  # stock is checked against rows nobody else can sell from meanwhile
         Product.objects.select_for_update().filter(pk__in=[z.product_id for z in found.values()]).count()
         for z in found.values():
             z.product.refresh_from_db(fields=["quantity"])
-    return [Line(found[u], q) for u, q in wanted.items()]
+    return [Line(found[u], q, g) for (u, g), q in wanted.items()]
 
 
 def quote(counter, lines, discount):
@@ -207,11 +286,13 @@ def quote(counter, lines, discount):
         off = taka(gross * value / 100)
     else:
         off = min(taka(value), gross)
+    # Weighed goods can come to paisa; the counter takes whole taka, rounded down.
+    off += (gross - off) - (gross - off).quantize(ONE, rounding="ROUND_FLOOR")
     total = gross - off
     rate = Decimal(counter.vat_rate or 0)
     vat = (total * rate / (100 + rate)).quantize(CENT, rounding=ROUND_HALF_UP) if rate else Decimal(0)
     return {"gross": gross, "discount": off, "total": total, "vat": vat, "rate": rate,
-            "items": sum(ln.qty for ln in lines)}
+            "items": sum(ln.qty for ln in lines)}  # packs of loose goods count as one each
 
 
 def settle(total, tenders, *, may_owe):
@@ -261,8 +342,15 @@ def checkout(counter, *, lines, discount, tenders, customer=None, user=None, par
     company = counter.company
     customer = customer or counter.walk_in
     lines = read_lines(company, lines, lock=True)
-    short = [f"{ln.size.style.name} size {ln.size.size}: {int(ln.size.product.quantity or 0)} left"
-             for ln in lines if ln.qty > int(ln.size.product.quantity or 0)]
+    need = {}
+    for ln in lines:
+        need[ln.size.pk] = need.get(ln.size.pk, 0) + ln.units
+    short = []
+    for ln in {ln.size.pk: ln for ln in lines}.values():
+        have = int(ln.size.product.quantity or 0)
+        if need[ln.size.pk] > have:
+            left = kg(have) if ln.loose else str(have)
+            short.append(f"{ln.size.style.name} {'' if ln.loose else ln.label}: {left} left".replace("  ", " "))
     if short:
         raise PosRefused({"lines": ["Not enough stock. " + "; ".join(short)]}, status=409)
     q = quote(counter, lines, discount)
@@ -282,8 +370,9 @@ def checkout(counter, *, lines, discount, tenders, customer=None, user=None, par
     AddressConnector.objects.create(address=Address.objects.create(full_address=None, company=company), sale=sale,
                                     kind=AddressConnectorKindCoices.SALE)
     SaleItem.objects.bulk_create([SaleItem(
-        sale=sale, product=ln.size.product, quantity=ln.qty, sale_price=ln.price, total=ln.amount,
-        status=SaleItemStatusChoices.PUBLISHED, description=f"{ln.size.style.name}, size {ln.size.size}",
+        sale=sale, product=ln.size.product, quantity=ln.units, sale_price=ln.unit_price, total=ln.amount,
+        status=SaleItemStatusChoices.PUBLISHED,
+        description=f"{ln.size.style.name}, {ln.qty} × {ln.label}" if ln.loose else f"{ln.size.style.name}, {ln.label}",
     ) for ln in lines])
     post_sale_document(sale, created_by=employee)
 
@@ -321,13 +410,20 @@ def receipt(pos, *, lines=None, figures=None):
     sale = pos.sale
     if lines is None:
         items = list(SaleItem.objects.filter(sale=sale).select_related("product__pos_size__style"))
-        rows = [{"name": i.product.pos_size.style.name, "size": i.product.pos_size.size, "qty": i.quantity,
-                 "price": str(taka(i.sale_price)), "amount": str(taka(i.total))} for i in items]
+        rows = []
+        for i in items:
+            z = i.product.pos_size
+            if z.style.kind == LOOSE:
+                rows.append({"name": z.style.name, "size": kg(i.quantity), "qty": 1, "price": str(i.total),
+                             "amount": str(i.total)})
+            else:
+                rows.append({"name": z.style.name, "size": f"{z.colour} {z.size}".strip(), "qty": i.quantity,
+                             "price": str(taka(i.sale_price)), "amount": str(taka(i.total))})
         gross = sum((Decimal(r["amount"]) for r in rows), Decimal(0))
         figures = {"gross": gross, "discount": taka(sale.discount), "total": taka(sale.total),
                    "vat": Decimal(sale.total_tax), "rate": pos.counter.vat_rate}
     else:
-        rows = [{"name": ln.size.style.name, "size": ln.size.size, "qty": ln.qty, "price": str(ln.price),
+        rows = [{"name": ln.size.style.name, "size": ln.label, "qty": ln.qty, "price": str(ln.price),
                  "amount": str(ln.amount)} for ln in lines]
     walk_in = sale.customer_id == pos.counter.walk_in_id
     return {
@@ -354,7 +450,9 @@ def park(counter, *, lines, discount, customer=None, user=None):
     if customer is not None and customer.pk == counter.walk_in_id:
         customer = None
     return PosParkedBill.objects.create(company=counter.company, counter=counter, customer=customer,
-                                        lines=[{"size": str(r["size"]), "qty": int(r["qty"])} for r in lines],
+                                        lines=[{"size": str(r["size"]), "qty": int(r["qty"]),
+                                                **({"grams": int(r["grams"])} if r.get("grams") else {})}
+                                               for r in lines],
                                         discount=discount or {}, parked_by=user)
 
 
